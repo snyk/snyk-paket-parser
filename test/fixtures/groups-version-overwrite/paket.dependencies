@@ -1,0 +1,8 @@
+framework: net8.0
+source https://api.nuget.org/v3/index.json
+nuget Newtonsoft.Json 12.0.3
+
+group Test
+framework: net8.0
+source https://api.nuget.org/v3/index.json
+nuget FluentAssertions.Json 6.1.0

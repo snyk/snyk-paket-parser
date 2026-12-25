@@ -75,34 +75,73 @@ async function buildDepTree(
   const manifestFile = parseDependenciesFile(manifestFileContents);
   const lockFile = parseLockFile(lockFileContents);
 
-  const dependenciesMap: Map<string, FlatDependency> = new Map();
-
-  collectRootDeps(manifestFile, dependenciesMap);
-  collectResolvedDeps(lockFile, dependenciesMap);
-
-  for (const dep of dependenciesMap.values()) {
-    if (dep.root) {
-      calculateReferences(dep, dependenciesMap);
+  const groups = new Map<string, GroupDependencies>();
+  const groupFor = (name: string | null) => {
+    const key = (name || '').toLowerCase();
+    let entry = groups.get(key);
+    if (!entry) {
+      entry = { isDev: false, dependencies: new Map() };
+      groups.set(key, entry);
     }
+    return entry;
+  };
+
+  for (const group of manifestFile) {
+    const isDev = isDevGroup(group.name);
+    const entry = groupFor(group.name);
+    entry.isDev = entry.isDev || isDev;
+    collectRootDeps(group, entry.dependencies, isDev);
+  }
+
+  for (const group of lockFile.groups) {
+    const isDev = isDevGroup(group.name);
+    const entry = groupFor(group.name);
+    entry.isDev = entry.isDev || isDev;
+    collectResolvedDeps(group, entry.dependencies, isDev);
   }
 
   const dependencies = {} as { [dep: string]: DepTree };
+  const frequentSubTree: DepTree = {
+    name: 'meta-common-packages',
+    version: 'meta',
+    dependencies: {},
+  };
 
-  for (const dep of dependenciesMap.values()) {
-    if (dep.root && (includeDev || dep.depType === DepType.prod)) {
-      if (strict && !dep.resolved) {
-        throw new OutOfSyncError(dep.name);
+  for (const entry of groups.values()) {
+    if (!includeDev && entry.isDev) {
+      continue;
+    }
+
+    const dependenciesMap = entry.dependencies;
+    for (const dep of dependenciesMap.values()) {
+      if (dep.root) {
+        calculateReferences(dep, dependenciesMap);
       }
+    }
 
-      dependencies[dep.name] = buildTreeFromList(dep, dependenciesMap);
+    for (const dep of dependenciesMap.values()) {
+      if (dep.root && (includeDev || dep.depType === DepType.prod)) {
+        if (strict && !dep.resolved) {
+          throw new OutOfSyncError(dep.name);
+        }
 
-      if (!dep.resolved) {
-        dependencies[dep.name].missingLockFileEntry = true;
+        if (!dependencies[dep.name]) {
+          dependencies[dep.name] = buildTreeFromList(dep, dependenciesMap);
+
+          if (!dep.resolved) {
+            dependencies[dep.name].missingLockFileEntry = true;
+          }
+        }
+      }
+    }
+
+    const groupFrequentSubTree = buildFrequentDepsSubtree(dependenciesMap);
+    for (const [name, tree] of Object.entries(groupFrequentSubTree.dependencies)) {
+      if (!frequentSubTree.dependencies[name]) {
+        frequentSubTree.dependencies[name] = tree;
       }
     }
   }
-
-  const frequentSubTree = buildFrequentDepsSubtree(dependenciesMap);
 
   if (Object.keys(frequentSubTree.dependencies).length) {
     dependencies[frequentSubTree.name] = frequentSubTree;
@@ -111,61 +150,70 @@ async function buildDepTree(
   return dependencies;
 }
 
-function collectRootDeps(manifestFile: PaketDependencies, dependenciesMap: Map<string, FlatDependency>) {
-  for (const group of manifestFile) {
-    const isDev = DEV_GROUPS.indexOf((group.name || '').toLowerCase()) !== -1;
+interface GroupDependencies {
+  isDev: boolean;
+  dependencies: Map<string, FlatDependency>;
+}
 
-    for (const dep of group.dependencies) {
-      if (SUPPORTED_SOURCES.indexOf(dep.source.toLowerCase()) === -1) {
-        continue;
-      }
+function isDevGroup(name: string | null): boolean {
+  return DEV_GROUPS.indexOf((name || '').toLowerCase()) !== -1;
+}
 
-      const nugetDep = dep as NugetDependency;
+function collectRootDeps(
+  group: PaketDependencies[number],
+  dependenciesMap: Map<string, FlatDependency>,
+  isDev: boolean,
+) {
+  for (const dep of group.dependencies) {
+    if (SUPPORTED_SOURCES.indexOf(dep.source.toLowerCase()) === -1) {
+      continue;
+    }
 
-      if (!dependenciesMap.has(nugetDep.name.toLowerCase())) {
-        dependenciesMap.set(nugetDep.name.toLowerCase(), {
-          name: nugetDep.name,
-          // Will be overwritten in `collectResolvedDeps`.
-          version: nugetDep.versionRange,
-          // Will be overwritten in `collectResolvedDeps`.
-          dependencies: [],
-          depType: isDev ? DepType.dev : DepType.prod,
-          root: true,
-          refs: 1,
-          // Will be overwritten in `collectResolvedDeps`.
-          resolved: false,
-        });
-      }
+    const nugetDep = dep as NugetDependency;
+
+    if (!dependenciesMap.has(nugetDep.name.toLowerCase())) {
+      dependenciesMap.set(nugetDep.name.toLowerCase(), {
+        name: nugetDep.name,
+        // Will be overwritten in `collectResolvedDeps`.
+        version: nugetDep.versionRange,
+        // Will be overwritten in `collectResolvedDeps`.
+        dependencies: [],
+        depType: isDev ? DepType.dev : DepType.prod,
+        root: true,
+        refs: 1,
+        // Will be overwritten in `collectResolvedDeps`.
+        resolved: false,
+      });
     }
   }
 }
 
-function collectResolvedDeps(lockFile: PaketLock, dependenciesMap: Map<string, FlatDependency>) {
-  for (const group of lockFile.groups) {
-    const isDev = DEV_GROUPS.indexOf((group.name || '').toLowerCase()) !== -1;
+function collectResolvedDeps(
+  group: PaketLock['groups'][number],
+  dependenciesMap: Map<string, FlatDependency>,
+  isDev: boolean,
+) {
+  for (const dep of group.dependencies) {
+    if (SUPPORTED_SOURCES.indexOf(dep.repository.toLowerCase()) === -1) {
+      continue;
+    }
 
-    for (const dep of group.dependencies) {
-      if (SUPPORTED_SOURCES.indexOf(dep.repository.toLowerCase()) === -1) {
-        continue;
-      }
+    if (dependenciesMap.has(dep.name.toLowerCase())) {
+      const rootDep = dependenciesMap.get(dep.name.toLowerCase());
 
-      if (dependenciesMap.has(dep.name.toLowerCase())) {
-        const rootDep = dependenciesMap.get(dep.name.toLowerCase());
-
-        rootDep.version = dep.version;
-        rootDep.dependencies = dep.dependencies.map((d) => d.name.toLowerCase());
-        rootDep.resolved = true;
-      } else {
-        dependenciesMap.set(dep.name.toLowerCase(), {
-          name: dep.name,
-          version: dep.version,
-          dependencies: dep.dependencies.map((d) => d.name.toLowerCase()),
-          depType: isDev ? DepType.dev : DepType.prod,
-          root: false,
-          refs: 0,
-          resolved: true,
-        });
-      }
+      rootDep.version = dep.version;
+      rootDep.dependencies = dep.dependencies.map((d) => d.name.toLowerCase());
+      rootDep.resolved = true;
+    } else {
+      dependenciesMap.set(dep.name.toLowerCase(), {
+        name: dep.name,
+        version: dep.version,
+        dependencies: dep.dependencies.map((d) => d.name.toLowerCase()),
+        depType: isDev ? DepType.dev : DepType.prod,
+        root: false,
+        refs: 0,
+        resolved: true,
+      });
     }
   }
 }

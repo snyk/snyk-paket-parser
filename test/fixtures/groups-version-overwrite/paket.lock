@@ -1,0 +1,14 @@
+RESTRICTION: == net8.0
+NUGET
+  remote: https://api.nuget.org/v3/index.json
+    Newtonsoft.Json (12.0.3)
+
+GROUP Test
+RESTRICTION: == net8.0
+NUGET
+  remote: https://api.nuget.org/v3/index.json
+    FluentAssertions (8.11)
+    FluentAssertions.Json (6.1)
+      FluentAssertions (>= 6.0)
+      Newtonsoft.Json (>= 10.0.3)
+    Newtonsoft.Json (13.0.4)
